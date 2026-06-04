@@ -29,19 +29,24 @@ if "folder_data" not in st.session_state:
     st.session_state.next_page_token = ""     
     st.session_state.has_more_pages = True    
     st.session_state.active_share_id = ""
+    st.session_state.active_parent_id = "" # Added target subfolder state support
     st.session_state.folder_password = ""
     st.session_state.is_locked = False
 
-def extract_share_id(url):
-    match = re.search(r'/s/([^/?]+)', url)
-    return match.group(1) if match else url
+# UPGRADED PARSER: Extracts share_id AND parent_id if user submits a subfolder link
+def parse_pikpak_url(url):
+    match = re.search(r'/s/([^/?]+)(?:/([^/?]+))?', url)
+    if match:
+        share_id = match.group(1)
+        parent_id = match.group(2) if match.group(2) else ""
+        return share_id, parent_id
+    return url, ""
 
 def check_server_resources():
     return psutil.virtual_memory().percent < 85.0
 
-# Dynamic Fetcher with Live Status Reporting Animation
+# Dynamic Fetcher with Enhanced Error Debug Output
 def fetch_up_to_target(target_index, status_element):
-    # Safety ceiling expanded to 10,000 items to support larger batch windows safely
     SAFETY_CEILING = 10000
     effective_target = min(target_index, SAFETY_CEILING)
     
@@ -65,12 +70,18 @@ def fetch_up_to_target(target_index, status_element):
                 "limit": 200,
                 "next_page_token": st.session_state.next_page_token
             }
+            # Append subfolder target parameter if present
+            if st.session_state.active_parent_id:
+                payload["parent_id"] = st.session_state.active_parent_id
+                
             if st.session_state.folder_password:
                 payload["pass_code"] = st.session_state.folder_password
                 
             response = requests.post(api_url, json=payload, headers=headers)
+            
+            # Detailed debug feedback for error responses
             if response.status_code != 200:
-                return False, "Communication glitch with backend database. Please check your connection."
+                return False, f"PikPak Connection Blocked (HTTP Status: {response.status_code}). Server Response: {response.text[:150]}"
                 
             data = response.json()
             files = data.get("files", [])
@@ -83,7 +94,7 @@ def fetch_up_to_target(target_index, status_element):
             
             status_element.write(f"📋 Successfully indexed {len(st.session_state.folder_data)} links so far...")
             page_count += 1
-            time.sleep(0.2)  # Subtle pacing to give smooth visual feedback to the user
+            time.sleep(0.2)
             
             if not st.session_state.next_page_token or len(st.session_state.folder_data) >= SAFETY_CEILING:
                 st.session_state.has_more_pages = False
@@ -100,7 +111,6 @@ with col1:
     st.title("🚀 PikPak Adaptive Range Harvester")
     st.write("Engineered with lazy-loading chunk architecture to handle tiny folders or massive directories safely.")
     
-    # PHASE 1: Awaiting Link Input
     if not st.session_state.is_locked:
         with st.container(border=True):
             st.markdown("### 📥 Step 1: Initialize Folder Connection")
@@ -111,23 +121,24 @@ with col1:
                 if not input_url:
                     st.error("Please insert a valid target link.")
                 else:
-                    st.session_state.active_share_id = extract_share_id(input_url)
+                    # Map share parameters using the upgraded parsing function
+                    share_id, parent_id = parse_pikpak_url(input_url)
+                    st.session_state.active_share_id = share_id
+                    st.session_state.active_parent_id = parent_id
                     st.session_state.folder_password = input_pass.strip()
                     st.session_state.folder_data = []
                     st.session_state.next_page_token = ""
                     st.session_state.has_more_pages = True
                     
-                    # Run verification connection
                     with st.status("🔌 Creating handshake with directory source...", expanded=True) as setup_status:
                         success, err = fetch_up_to_target(1, setup_status)
                         if not success or not st.session_state.folder_data:
-                            st.error(err or "Link initialization failed. Double-check link validity or password requirements.")
+                            st.error(err or "Link initialization failed.")
                         else:
                             setup_status.update(label="✅ Connection Locked!", state="complete", expanded=False)
                             st.session_state.is_locked = True
                             st.rerun()
 
-    # PHASE 2: Connection Established -> Slicing Enabled
     else:
         current_loaded_count = len(st.session_state.folder_data)
         status_text = f"🔒 Link Active. Currently mapped: {current_loaded_count} items."
@@ -159,15 +170,13 @@ with col1:
                 if from_input > to_input:
                     st.error("Start boundary value cannot exceed terminal boundary value.")
                 elif (to_input - from_input + 1) > 1000:
-                    st.error("Safety constraint violated: Single batch extraction size cannot exceed 1,000 links.")
+                    st.error("Window constraint violated: Individual export batch cannot cross 1,000 links.")
                 elif not check_server_resources():
                     st.error("Server safety guard triggered. Resources heavily utilized. Re-try in a minute.")
                 else:
-                    # ENGAGING ANIMATION LAYER: Starts the live progress dashboard console
                     with st.status("🛠️ Slicing directory matrices...", expanded=True) as live_status:
                         live_status.write("🔍 Parsing internal memory registries...")
                         
-                        # Dynamically fetches data pages if needed
                         success, err = fetch_up_to_target(to_input, live_status)
                         
                         if not success:
@@ -185,7 +194,6 @@ with col1:
                             else:
                                 live_status.write("⚡ Assembling download packages and finalizing document rows...")
                                 
-                                # Compile output elements
                                 text_output = f"--- EXTRACTED BATCH RANGE ({from_input} to {from_input + extracted_count - 1}) ---\n\n"
                                 preview_names = []
                                 preview_links = []
@@ -200,16 +208,13 @@ with col1:
                                     preview_links.append(url)
                                     current_serial += 1
                                     
-                                # Close the progress panel with a beautiful success state
                                 live_status.update(label="🎉 Text file generated successfully!", state="complete", expanded=False)
                                 
-                                # Print Layout Metrics
                                 st.write("### 📊 Batch Metrics")
                                 c1, c2 = st.columns(2)
                                 c1.metric("Current Memory Map Size", f"{total_available} items")
                                 c2.metric("Extracted Output Count", f"{extracted_count} links")
                                 
-                                # Render Table Preview Component
                                 preview_df = pd.DataFrame({
                                     "No.": range(from_input, from_input + extracted_count),
                                     "File Name": preview_names,
